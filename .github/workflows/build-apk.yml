@@ -1,0 +1,75 @@
+name: Build Rezzy Maps APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'RezzyMaps.zip'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract Rezzy Maps project
+        shell: bash
+        run: |
+          test -f RezzyMaps.zip || { echo "::error::Upload RezzyMaps.zip to the repository root."; exit 1; }
+          mkdir -p rezzy-project
+          unzip -tq RezzyMaps.zip
+          unzip -q RezzyMaps.zip -d rezzy-project
+          test -f rezzy-project/settings.gradle.kts
+          test -f rezzy-project/app/build.gradle.kts
+
+      - name: Configure JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Check bundled map catalog
+        working-directory: rezzy-project
+        run: python3 scripts/check-map-pack.py --require-complete
+
+      - name: Compile, test and package APK
+        working-directory: rezzy-project
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Prepare APK
+        shell: bash
+        run: |
+          mkdir -p deliverables
+          cp rezzy-project/app/build/outputs/apk/debug/app-debug.apk deliverables/RezzyMaps-debug.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RezzyMaps-debug
+          path: deliverables/RezzyMaps-debug.apk
+          if-no-files-found: error
+          retention-days: 30
